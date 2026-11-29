@@ -96,8 +96,11 @@ function parseFacelets(str) {
   for (let i = 0; i < 12; i++) {
     const a = s[EDGE_FACELET[i][0]]; const b = s[EDGE_FACELET[i][1]];
     ep[i] = edgeKey[[a, b].sort().join('')];
-    if (i < 8) eo[i] = a === 'U' || a === 'D' ? 0 : 1;
-    else eo[i] = a === 'F' || a === 'B' ? 0 : 1;
+    // Oriented when the facelet at slot 0 is the first letter of this edge's
+    // own name (e.g. an FR edge sitting in a U slot is oriented when its F
+    // facelet is at slot 0); the "a is U/D" shortcut is wrong for edges that
+    // have moved across orientation classes.
+    eo[i] = a === EDGE_COLOR[ep[i]][0] ? 0 : 1;
   }
   return { cp, co, ep, eo };
 }
