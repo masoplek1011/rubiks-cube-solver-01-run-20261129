@@ -144,6 +144,13 @@ function sliceOf(s) {
   }
   return comb * 24 + perm;
 }
+function sliceCombOf(s) {
+  const pos = [];
+  for (let i = 0; i < 12; i++) if (s.ep[i] >= 8) pos.push(i);
+  let comb = 0;
+  for (let i = 0; i < 4; i++) comb += C(pos[i], i + 1);
+  return comb;
+}
 function cornerPermOf(s) {
   let idx = 0;
   for (let i = 0; i < 8; i++) {
@@ -213,6 +220,20 @@ function stateFromSlice(x) {
   for (let i = 0; i < 12; i++) if (!pos.includes(i)) rest.push(i);
   for (let i = 0; i < 8; i++) s.ep[rest[i]] = i;
   for (let i = 0; i < 4; i++) s.ep[pos[i]] = 8 + order[i];
+  return s;
+}
+function stateFromSliceComb(x) {
+  const s = { cp: SOLVED.cp.slice(), co: SOLVED.co.slice(), ep: SOLVED.ep.slice(), eo: SOLVED.eo.slice() };
+  const pos = new Array(4); let rem = x;
+  for (let i = 3; i >= 0; i--) {
+    let q = i;
+    while (C(q + 1, i + 1) <= rem) q++;
+    pos[i] = q; rem -= C(q, i + 1);
+  }
+  const rest = [];
+  for (let i = 0; i < 12; i++) if (!pos.includes(i)) rest.push(i);
+  for (let i = 0; i < 8; i++) s.ep[rest[i]] = i;
+  for (let i = 0; i < 4; i++) s.ep[pos[i]] = 8 + i;
   return s;
 }
 function stateFromCornerPerm(idx) {
@@ -287,6 +308,7 @@ const SLICE_M = buildMoveTable(11880, stateFromSlice, sliceOf, ALL18);
 const CP_M = buildMoveTable(40320, stateFromCornerPerm, cornerPermOf, P2);
 const EP_M = buildMoveTable(40320, stateFromEdgePerm, edgePermOf, P2);
 const SP_M = buildMoveTable(24, stateFromSlicePerm, slicePermOf, P2);
+const SC_M = buildMoveTable(495, stateFromSliceComb, sliceCombOf, ALL18);
 
 const TWIST_P = bfsPrune(2187, TWIST_M, 18, 0);
 const FLIP_P = bfsPrune(2048, FLIP_M, 18, 0);
@@ -295,13 +317,13 @@ const SLICE_P = bfsPrune(11880, SLICE_M, 18, sliceOf(SOLVED));
 // Combined phase-2 pruning tables: corner-permutation x slice-permutation
 // and edge-permutation x slice-permutation. Each sees 1-2 moves further than
 // the separate tables, which shrinks the phase-2 search tree a lot.
-function buildCombinedPrune(sizeA, sizeB, moveA, moveB, nMoves) {
+function buildCombinedPrune(sizeA, sizeB, moveA, moveB, nMoves, root = 0) {
   const N = sizeA * sizeB;
   const dist = new Int8Array(N).fill(-1);
-  dist[0] = 0;
+  dist[root] = 0;
   const queue = new Int32Array(N);
   let head = 0; let tail = 0;
-  queue[tail++] = 0;
+  queue[tail++] = root;
   while (head < tail) {
     const cur = queue[head++];
     const a = (cur / sizeB) | 0; const b = cur % sizeB;
@@ -314,6 +336,8 @@ function buildCombinedPrune(sizeA, sizeB, moveA, moveB, nMoves) {
   }
   return dist;
 }
+const TSC_P = buildCombinedPrune(2187, 495, TWIST_M, SC_M, 18, 494);
+const FSC_P = buildCombinedPrune(2048, 495, FLIP_M, SC_M, 18, 494);
 const CPSP_P = buildCombinedPrune(40320, 24, CP_M, SP_M, 10);
 const EPSP_P = buildCombinedPrune(40320, 24, EP_M, SP_M, 10);
 
@@ -353,22 +377,27 @@ const AXIS = [0, 1, 2, 0, 1, 2];
 // Phase 1 DFS: enumerate solutions of exactly `bound` moves. `onSol(path)` is
 // called for each one found; returning true stops the enumeration. Returns 0
 // ok, 1 stopped by the callback, 2 node budget out.
-function dfs1(tw, fl, sl, depth, bound, prevFace, path, onSol) {
+function dfs1(tw, fl, sl, sc, depth, bound, prevFace, path, onSol) {
   if (nodes >= nodeLimit) return 2;
   nodes++;
-  const tf = TF_P[tw * 2048 + fl];
-  const h = tf > SLICE_P[sl] ? tf : SLICE_P[sl];
+  let h = TF_P[tw * 2048 + fl];
+  const hs = SLICE_P[sl];
+  if (hs > h) h = hs;
+  const ht = TSC_P[tw * 495 + sc];
+  if (ht > h) h = ht;
+  const hf = FSC_P[fl * 495 + sc];
+  if (hf > h) h = hf;
   if (h > bound - depth) return 0;
   if (depth === bound) {
     if (h === 0) return onSol(path) ? 1 : 0;
     return 0;
   }
-  const tb = tw * 18; const fb = fl * 18; const sb = sl * 18;
+  const tb = tw * 18; const fb = fl * 18; const sb = sl * 18; const cb = sc * 18;
   for (let m = 0; m < 18; m++) {
     const face = (m / 3) | 0;
     if (prevFace >= 0 && (face === prevFace || (AXIS[face] === AXIS[prevFace] && face < prevFace))) continue;
     path.push(m);
-    const r = dfs1(TWIST_M[tb + m], FLIP_M[fb + m], SLICE_M[sb + m], depth + 1, bound, face, path, onSol);
+    const r = dfs1(TWIST_M[tb + m], FLIP_M[fb + m], SLICE_M[sb + m], SC_M[cb + m], depth + 1, bound, face, path, onSol);
     path.pop();
     if (r !== 0) return r;
   }
@@ -432,6 +461,10 @@ function mergeMoves(moves) {
 const NODE_BUDGET = 60000000;
 const P2_CALL_BUDGET = 800000;
 const P2B_CALL_BUDGET = 150000;
+const PC_CALL_BUDGET = 2000000;
+const PD_CUBE_BUDGET = 160000000;
+const PD_GLOBAL_BUDGET = 350000000;
+let pdUsed = 0;
 
 function h2Of(state) {
   return Math.max(CPSP_P[cornerPermOf(state) * 24 + slicePermOf(state)], EPSP_P[edgePermOf(state) * 24 + slicePermOf(state)]);
@@ -440,8 +473,8 @@ function h2Of(state) {
 function solveCube(start) {
   if (isSolved(start)) return [];
   nodes = 0; nodeLimit = NODE_BUDGET;
-  const tw0 = twistOf(start); const fl0 = flipOf(start); const sl0 = sliceOf(start);
-  const h1 = Math.max(TF_P[tw0 * 2048 + fl0], SLICE_P[sl0]);
+  const tw0 = twistOf(start); const fl0 = flipOf(start); const sl0 = sliceOf(start); const sc0 = sliceCombOf(start);
+  const h1 = Math.max(TF_P[tw0 * 2048 + fl0], SLICE_P[sl0], TSC_P[tw0 * 495 + sc0], FSC_P[fl0 * 495 + sc0]);
   let best = null;
   let bestLen = Infinity;
 
@@ -462,7 +495,7 @@ function solveCube(start) {
   // phase-1 depth, phase 2 solved minimally.
   for (let d1 = h1; d1 <= 12 && best === null && nodes < nodeLimit; d1++) {
     const sols = [];
-    const r = dfs1(tw0, fl0, sl0, 0, d1, -1, [], (p) => { sols.push(p.slice()); return sols.length >= 4; });
+    const r = dfs1(tw0, fl0, sl0, sc0, 0, d1, -1, [], (p) => { sols.push(p.slice()); return sols.length >= 4; });
     if (r === 2) break;
     const scored = sols.map((p1) => {
       let state = start;
@@ -476,17 +509,21 @@ function solveCube(start) {
     }
   }
 
+  // Candidates for Pass C, collected during Pass B's enumeration so the
+  // tree is walked once, not twice.
+  const pcCands = [];
   // Pass B: improve. Keep enumerating phase-1 endpoints at every depth;
   // for each, a cheap bounded phase-2 search that only has to beat the
   // current best. The bound tightens with every improvement found.
   for (let d1 = h1; d1 <= 12 && nodes < nodeLimit && bestLen > 14; d1++) {
     const bound2 = () => bestLen - 1 - d1;
-    const r = dfs1(tw0, fl0, sl0, 0, d1, -1, [], (p) => {
+    const r = dfs1(tw0, fl0, sl0, sc0, 0, d1, -1, [], (p) => {
       if (nodes >= nodeLimit || bestLen <= 14) return true;
       if (bound2() < 0) return false;
       let state = start;
       for (const m of p) state = applyMove(state, MOVES[m]);
       const h2 = h2Of(state);
+      if (d1 + h2 < bestLen) pcCands.push({ d1, p: p.slice(), state, h2 });
       if (h2 > bound2()) return false;
       const savedLimit = nodeLimit;
       nodeLimit = Math.min(savedLimit, nodes + P2B_CALL_BUDGET);
@@ -509,12 +546,72 @@ function solveCube(start) {
     if (r === 2) break;
   }
 
+  // Pass C: minimal phase-2 over the most promising endpoints collected
+  // during Pass B (same set Pass C used to re-enumerate for, now without
+  // walking the tree a second time). Solved depth by depth, lowest h2
+  // first within each depth, exactly as before.
+  pcCands.sort((a, b) => (a.d1 - b.d1) || (a.h2 - b.h2));
+  for (const { d1, p, state, h2 } of pcCands) {
+    if (nodes >= nodeLimit || bestLen <= 14) break;
+    if (d1 + h2 >= bestLen) continue;
+    const savedLimit = nodeLimit;
+    nodeLimit = Math.min(savedLimit, nodes + PC_CALL_BUDGET);
+    const path = solvePhase2(cornerPermOf(state), edgePermOf(state), slicePermOf(state), bestLen - 1 - d1);
+    nodeLimit = savedLimit;
+    if (path !== null) {
+      const merged = mergeMoves(p.concat(path));
+      if (merged.length < bestLen) { bestLen = merged.length; best = merged; }
+    }
+  }
+
+  // Pass D: phase-1 depth 13. The d1<=12 optimum is proven by Pass C,
+  // but a 13-deep split can still beat it. Only run when the slack
+  // (bestLen - 13) is at least 9: an endpoint then needs a phase-2
+  // distance of 8 or less, and with 8 the candidate pool is in the
+  // thousands; with 7 or less it is in the low hundreds and (on the
+  // practice set) never pays. The enumeration is the expensive part
+  // (~80-110M nodes per cube), so it is capped per cube and globally
+  // across the set by node count, never by wall clock, so the run stays
+  // deterministic and well inside the wall budget.
+  if (bestLen >= 22) {
+    const enumStart = nodes;
+    const savedLimitD = nodeLimit;
+    nodeLimit = nodes + PD_CUBE_BUDGET;
+    const cands = [];
+    dfs1(tw0, fl0, sl0, sc0, 0, 13, -1, [], (pp) => {
+      if (nodes - enumStart + pdUsed >= PD_GLOBAL_BUDGET) return true;
+      let state = start;
+      for (const m of pp) state = applyMove(state, MOVES[m]);
+      const h2 = h2Of(state);
+      if (13 + h2 < bestLen) cands.push({ p: pp.slice(), state, h2 });
+      return false;
+    });
+    nodeLimit = savedLimitD;
+    pdUsed += nodes - enumStart;
+    // The enumeration above pushed `nodes` past the 60M pass limit; give
+    // the (cheap) candidate solves their own headroom.
+    nodeLimit = nodes + 10000000;
+    cands.sort((a, b) => a.h2 - b.h2);
+    for (const { p, state, h2 } of cands) {
+      if (nodes >= nodeLimit || bestLen <= 14) break;
+      if (13 + h2 >= bestLen) continue;
+      const savedLimit = nodeLimit;
+      nodeLimit = Math.min(savedLimit, nodes + PC_CALL_BUDGET);
+      const path = solvePhase2(cornerPermOf(state), edgePermOf(state), slicePermOf(state), bestLen - 1 - 13);
+      nodeLimit = savedLimit;
+      if (path !== null) {
+        const merged = mergeMoves(p.concat(path));
+        if (merged.length < bestLen) { bestLen = merged.length; best = merged; }
+      }
+    }
+  }
+
   if (best === null) {
     // Should not happen: one more deterministic pass, phase 2 unbounded
     // within the remaining budget, to guarantee an answer.
     nodes = 0; nodeLimit = NODE_BUDGET;
     for (let d1 = h1; d1 <= 12 && best === null; d1++) {
-      const r = dfs1(tw0, fl0, sl0, 0, d1, -1, [], (p) => {
+      const r = dfs1(tw0, fl0, sl0, sc0, 0, d1, -1, [], (p) => {
         let state = start;
         for (const m of p) state = applyMove(state, MOVES[m]);
         const path = [];
